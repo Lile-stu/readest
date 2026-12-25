@@ -1,3 +1,5 @@
+> **Unofficial fork by Lile-stu (2026-12-25), AGPL-3.0.** Modified local feature access, third-party sync and personal installer builds. [Source](https://github.com/Lile-stu/readest) · [License](LICENSE)
+
 <div align="center">
   <a href="https://readest.com?utm_source=github&utm_medium=referral&utm_campaign=readme" target="_blank">
     <img src="https://github.com/readest/readest/blob/main/apps/readest-app/src-tauri/icons/icon.png?raw=true" alt="Readest Logo" width="20%" />

@@ -1,0 +1,109 @@
+name: Personal installers
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - os: windows-latest
+            release: windows
+            arch: x64
+            rust_target: x86_64-pc-windows-msvc
+          - os: ubuntu-latest
+            release: android
+            arch: arm64
+            rust_target: aarch64-linux-android
+    runs-on: ${{ matrix.config.os }}
+    timeout-minutes: 120
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+      NEXT_PUBLIC_APP_PLATFORM: tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: initialize git submodules
+        run: git submodule update --init --recursive
+
+      - name: setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: setup node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: setup Java (for Android build only)
+        if: matrix.config.release == 'android'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: setup Android SDK (for Android build only)
+        if: matrix.config.release == 'android'
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          # The legacy `tools` package (part of the action's default) no longer
+          # exists in the SDK repository and makes sdkmanager fail.
+          packages: 'platform-tools'
+
+      - name: install NDK (for Android build only)
+        if: matrix.config.release == 'android'
+        run: sdkmanager "ndk;28.2.13676358"
+
+      - name: install dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: copy pdfjs-dist and simplecc-dist to public directory
+        run: pnpm --filter @readest/readest-app setup-vendors
+
+      - name: install Rust stable
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: ${{ matrix.config.rust_target }}
+
+      # Cargo checks out git dependencies whole (the turso crates in the root
+      # Cargo.toml's [patch.crates-io], and localsend with its Flutter
+      # submodule), and a turso test fixture and Flutter's deeper files run
+      # past 260 characters under ~/.cargo/git/checkouts. Cargo's libgit2
+      # refuses such paths unless core.longpaths is set (#8305).
+      - name: allow long paths in cargo git checkouts (Windows only)
+        if: matrix.config.os == 'windows-latest'
+        run: git config --global core.longpaths true
+
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
+        with:
+          key: ${{ matrix.config.os }}-${{ matrix.config.release }}-${{ matrix.config.arch }}-cargo
+
+      - name: Local build settings
+        working-directory: apps/readest-app
+        shell: bash
+        run: |
+          echo NEXT_PUBLIC_APP_PLATFORM=tauri > .env.local
+          node -e "const f=require('fs'),p='src-tauri/tauri.conf.json',c=JSON.parse(f.readFileSync(p));c.bundle.createUpdaterArtifacts=false;c.build.beforeBuildCommand='pnpm build';f.writeFileSync(p,JSON.stringify(c))"
+      - name: Windows NSIS
+        if: runner.os == 'Windows'
+        working-directory: apps/readest-app
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis
+      - name: Android ARM64
+        if: runner.os == 'Linux'
+        working-directory: apps/readest-app
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          rm -rf src-tauri/gen/android
+          pnpm tauri android init
+          pnpm tauri icon ../../data/icons/readest-book.png
+          git restore . ':!src-tauri/tauri.conf.json'
+          pnpm tauri android build -t aarch64 --apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.config.release }}-${{ matrix.config.arch }}
+          if-no-files-found: error
+          path: |
+            target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            apps/readest-app/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
